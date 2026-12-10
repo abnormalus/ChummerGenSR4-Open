@@ -1,0 +1,96 @@
+name: Windows modernization MSI acceptance
+on:
+  push:
+    branches: [codex/desktop-modernization-milestone]
+    paths: [.github/workflows/desktop-modernization-windows-msi.yml]
+permissions:
+  contents: read
+env:
+  CANDIDATE_SOURCE: 6f3327740745dbdba62b4a752ca697751cb6ac9c
+  CANDIDATE_BUNDLE_SHA256: ce28aac2c2f912b8782d9ffa7c79a9efc6e5dabe5e46c902b0312ef85a503309
+jobs:
+  package-windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install MSI build tools
+        run: sudo apt-get update && sudo apt-get install -y wixl msitools
+      - name: Build and verify the exact-source MSI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/candidate.bundle"
+          base64 --decode desktop-modernization-6f33277.bundle.b64 > "$bundle"
+          printf '%s  %s\n' "$CANDIDATE_BUNDLE_SHA256" "$bundle" | sha256sum -c
+          git bundle verify "$bundle"
+          git fetch "$bundle" refs/heads/codex/modernization-dec04
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE_SOURCE"
+          git worktree add --detach "$RUNNER_TEMP/candidate-source" "$CANDIDATE_SOURCE"
+          cd "$RUNNER_TEMP/candidate-source"
+          publish="$RUNNER_TEMP/publish"
+          assets="$RUNNER_TEMP/windows-assets"
+          mkdir -p "$assets"
+          identity="$RUNNER_TEMP/build-identity.json"
+          python3 scripts/build_identity.py --output "$identity"
+          version="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["informationalVersion"])' "$identity")"
+          file_version="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["fileVersion"])' "$identity")"
+          dotnet publish Chummer.Mac/Chummer.Mac.csproj -c Release -r win-x64 --self-contained true \
+            -p:UsedAvaloniaProducts= "-p:ChummerReleaseVersion=$version" "-p:ChummerFileVersion=$file_version" -o "$publish"
+          cp "$identity" "$publish/build-identity.json"
+          python3 scripts/write-build-revision.py "$publish/source-revision.txt"
+          python3 packaging/windows/build-msi.py "$publish" "$assets/ChummerSR4-Windows-x64.msi"
+          python3 packaging/windows/verify-msi.py "$publish" "$assets/ChummerSR4-Windows-x64.msi"
+          mv "$assets/ChummerSR4-Windows-x64.wxs" "$RUNNER_TEMP/installer.wxs"
+          cd "$assets"
+          printf 'Chummer SR4 %s\nChannel: Nightly\nSource commit: %s\n' "$version" "$CANDIDATE_SOURCE" > BUILD.txt
+          sha256sum BUILD.txt ChummerSR4-Windows-x64.msi > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-candidate-installer
+          path: ${{ runner.temp }}/windows-assets
+          if-no-files-found: error
+  windows-acceptance:
+    needs: package-windows
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-candidate-installer
+          path: artifacts/candidate
+      - name: Verify and restore exact source
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'candidate.bundle'
+          [IO.File]::WriteAllBytes($bundle, [Convert]::FromBase64String((Get-Content desktop-modernization-6f33277.bundle.b64 -Raw)))
+          if ((Get-FileHash $bundle -Algorithm SHA256).Hash -ne $env:CANDIDATE_BUNDLE_SHA256) { throw 'Candidate bundle checksum mismatch' }
+          git bundle verify $bundle
+          if ($LASTEXITCODE) { throw 'Candidate bundle verification failed' }
+          git fetch $bundle refs/heads/codex/modernization-dec04
+          if ($LASTEXITCODE -or (git rev-parse FETCH_HEAD) -ne $env:CANDIDATE_SOURCE) { throw 'Candidate source mismatch' }
+          git worktree add --detach (Join-Path $env:RUNNER_TEMP 'candidate-source') $env:CANDIDATE_SOURCE
+          if ($LASTEXITCODE) { throw 'Candidate checkout failed' }
+      - name: Ensure native Windows browser runtime
+        shell: pwsh
+        run: '& (Join-Path $env:RUNNER_TEMP "candidate-source/scripts/ensure-webview2.ps1")'
+      - name: Verify MSI install, upgrade, repair and uninstall
+        shell: pwsh
+        run: '& (Join-Path $env:RUNNER_TEMP "candidate-source/scripts/test-installed-package.ps1") -Assets artifacts/candidate -ExpectedSource $env:CANDIDATE_SOURCE -Output artifacts/package-acceptance'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-package-acceptance
+          path: artifacts/package-acceptance
+          if-no-files-found: error
+          retention-days: 14
