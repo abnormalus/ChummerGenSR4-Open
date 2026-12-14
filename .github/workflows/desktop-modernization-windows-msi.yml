@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  CANDIDATE_SOURCE: d6ae5e0759981bde87dcc93b19a615cb2cc01189
-  CANDIDATE_BUNDLE_SHA256: 0a8ef1edf2f2c5a42780dd1e721f0ddead2c869ec4c83f01fbaf30091ce9fbf7
+  CANDIDATE_SOURCE: 5f16c6f952811c19c372e0bd3ee854e353397a06
+  CANDIDATE_BUNDLE_SHA256: 5abc5b72b7a9089d82bf683e723c5d9b4687f2c65c2b1a6663483e3ad5cf9f7d
 jobs:
   package-windows:
     runs-on: ubuntu-latest
@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           bundle="$RUNNER_TEMP/candidate.bundle"
-          base64 --decode desktop-modernization-d6ae5e0.bundle.b64 > "$bundle"
+          base64 --decode desktop-modernization-5f16c6f.bundle.b64 > "$bundle"
           printf '%s  %s\n' "$CANDIDATE_BUNDLE_SHA256" "$bundle" | sha256sum -c
           git bundle verify "$bundle"
           git fetch "$bundle" refs/heads/codex/modernization-dec04
@@ -73,7 +73,7 @@ jobs:
         shell: pwsh
         run: |
           $bundle = Join-Path $env:RUNNER_TEMP 'candidate.bundle'
-          [IO.File]::WriteAllBytes($bundle, [Convert]::FromBase64String((Get-Content desktop-modernization-d6ae5e0.bundle.b64 -Raw)))
+          [IO.File]::WriteAllBytes($bundle, [Convert]::FromBase64String((Get-Content desktop-modernization-5f16c6f.bundle.b64 -Raw)))
           if ((Get-FileHash $bundle -Algorithm SHA256).Hash -ne $env:CANDIDATE_BUNDLE_SHA256) { throw 'Candidate bundle checksum mismatch' }
           git bundle verify $bundle
           if ($LASTEXITCODE) { throw 'Candidate bundle verification failed' }
